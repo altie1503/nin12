@@ -29,6 +29,7 @@ jobs:
             [n64]="z64 n64 v64"
             [snes]="sfc smc swc fig bs st"
             [nds]="nds"
+            [gba]="gba agb"
           )
 
           # Cada juego queda como {"file": "Juego.nds", "parts": N}.
