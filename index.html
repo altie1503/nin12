@@ -98,6 +98,78 @@
         [hidden] {
             display: none !important;
         }
+
+        /* ---- Combos y turbo dentro del menú de controles ---- */
+        .xtra-panel {
+            max-width: 640px;
+            margin: 24px auto 8px;
+            padding-top: 12px;
+            border-top: 1px solid #555;
+            text-align: left;
+            font-size: 14px;
+        }
+
+        .xtra-panel h5 {
+            margin: 14px 0 4px;
+            font-size: 16px;
+            color: #ddd !important;
+        }
+
+        .xtra-panel .xtra-ayuda {
+            margin: 0 0 8px;
+            font-size: 12px;
+            color: #888 !important;
+        }
+
+        .xtra-fila {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 0;
+            border-bottom: 1px solid #333;
+        }
+
+        .xtra-panel button,
+        .xtra-panel select,
+        .xtra-panel input {
+            background: #222;
+            color: #eee !important;
+            border: 1px solid #555;
+            border-radius: 4px;
+            padding: 4px 8px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .xtra-panel input[type='number'] {
+            width: 60px;
+            cursor: text;
+        }
+
+        .xtra-panel .xtra-tecla {
+            min-width: 110px;
+            font-weight: 700;
+        }
+
+        .xtra-panel .xtra-tecla.esperando {
+            border-color: #ffcc00;
+            color: #ffcc00 !important;
+        }
+
+        .xtra-panel .xtra-chip.on {
+            background: rgb(0, 102, 255);
+            border-color: rgb(0, 102, 255);
+        }
+
+        .xtra-panel .xtra-borrar {
+            margin-left: auto;
+            color: #ff7777 !important;
+        }
+
+        .xtra-panel .xtra-agregar {
+            margin-top: 8px;
+        }
     </style>
 </head>
 
@@ -224,6 +296,8 @@
             window.EJS_startOnLoaded = true;
             window.EJS_pathtodata = DATA_PATH;
             window.EJS_gameUrl = gameUrl;
+            window.EJS_onGameStart = instalarExtras;
+            cargarExtras(systemId, displayName(filename));
 
             const script = document.createElement('script');
             script.src = `${DATA_PATH}loader.js`;
@@ -232,6 +306,253 @@
             };
             document.body.appendChild(script);
         }
+
+        // ===== Combos y turbo =====
+        // Se agregan al final del menú "Control Settings" de EmulatorJS.
+        // Se guardan por juego en el navegador (localStorage).
+        // Los números son los IDs internos de botón de EmulatorJS/RetroArch.
+        const BOTONES = {
+            gba:  [['A', 8], ['B', 0], ['L', 10], ['R', 11], ['SELECT', 2], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+            snes: [['A', 8], ['B', 0], ['X', 9], ['Y', 1], ['L', 10], ['R', 11], ['SELECT', 2], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+            n64:  [['A', 0], ['B', 1], ['Z', 12], ['L', 10], ['R', 11], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+        };
+        BOTONES.nds = BOTONES.snes;
+
+        const extras = {
+            botones: [],
+            clave: '',
+            datos: { combos: [], turbos: [] },
+            capturando: null,   // fila que espera que pulses una tecla
+            panel: null,
+        };
+        const sostenidos = {};  // botón -> cuántas teclas extra lo están manteniendo
+        const activas = {};     // e.code -> lo que esa tecla está haciendo ahora
+
+        function cargarExtras(systemId, juego) {
+            extras.botones = BOTONES[systemId] || BOTONES.gba;
+            extras.clave = `extras:${systemId}:${juego}`;
+            try {
+                const d = JSON.parse(localStorage.getItem(extras.clave));
+                if (d && Array.isArray(d.combos) && Array.isArray(d.turbos)) extras.datos = d;
+            } catch (_) { /* datos corruptos: se empieza de cero */ }
+        }
+
+        function guardarExtras() {
+            localStorage.setItem(extras.clave, JSON.stringify(extras.datos));
+        }
+
+        function nombreTecla(e) {
+            if (e.key === ' ') return 'ESPACIO';
+            return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+        }
+
+        function nombreBoton(id) {
+            const b = extras.botones.find(([, n]) => n === id);
+            return b ? b[0] : `#${id}`;
+        }
+
+        function crear(tag, props = {}, hijos = []) {
+            const el = Object.assign(document.createElement(tag), props);
+            for (const h of hijos) el.append(h);
+            return el;
+        }
+
+        function botonTecla(item) {
+            const esperando = extras.capturando === item;
+            const b = crear('button', {
+                className: 'xtra-tecla' + (esperando ? ' esperando' : ''),
+                textContent: esperando ? 'Pulsá una tecla…' : (item.label || 'Asignar tecla'),
+                title: 'Click y luego pulsá la tecla (Esc cancela)',
+            });
+            b.addEventListener('click', () => {
+                extras.capturando = esperando ? null : item;
+                dibujarPanel();
+            });
+            return b;
+        }
+
+        function botonBorrar(lista, item) {
+            const b = crear('button', { className: 'xtra-borrar', textContent: '✕ Quitar' });
+            b.addEventListener('click', () => {
+                lista.splice(lista.indexOf(item), 1);
+                if (extras.capturando === item) extras.capturando = null;
+                guardarExtras();
+                dibujarPanel();
+            });
+            return b;
+        }
+
+        function dibujarPanel() {
+            const panel = extras.panel;
+            if (!panel) return;
+            panel.innerHTML = '';
+            const { combos, turbos } = extras.datos;
+
+            // --- Combos ---
+            panel.append(
+                crear('h5', { textContent: 'Teclas combo' }),
+                crear('p', { className: 'xtra-ayuda', textContent:
+                    'Una tecla que pulsa varios botones a la vez. Las teclas normales de cada botón siguen funcionando solas.' })
+            );
+            for (const combo of combos) {
+                const fila = crear('div', { className: 'xtra-fila' }, [botonTecla(combo), ' = ']);
+                for (const [nombre, id] of extras.botones) {
+                    const on = combo.botones.includes(id);
+                    const chip = crear('button', { className: 'xtra-chip' + (on ? ' on' : ''), textContent: nombre });
+                    chip.addEventListener('click', () => {
+                        combo.botones = on ? combo.botones.filter(x => x !== id) : [...combo.botones, id];
+                        guardarExtras();
+                        dibujarPanel();
+                    });
+                    fila.append(chip);
+                }
+                fila.append(botonBorrar(combos, combo));
+                panel.append(fila);
+            }
+            const nuevoCombo = crear('button', { className: 'xtra-agregar', textContent: '+ Añadir combo' });
+            nuevoCombo.addEventListener('click', () => {
+                const c = { code: '', label: '', botones: [] };
+                combos.push(c);
+                extras.capturando = c;
+                guardarExtras();
+                dibujarPanel();
+            });
+            panel.append(nuevoCombo);
+
+            // --- Turbo ---
+            panel.append(
+                crear('h5', { textContent: 'Turbo (autodisparo)' }),
+                crear('p', { className: 'xtra-ayuda', textContent:
+                    'Mientras mantenés la tecla, el botón se pulsa y suelta solo. Velocidad en pulsaciones por segundo.' })
+            );
+            for (const turbo of turbos) {
+                const sel = crear('select');
+                for (const [nombre, id] of extras.botones) {
+                    sel.append(crear('option', { value: id, textContent: nombre, selected: id === turbo.boton }));
+                }
+                sel.addEventListener('change', () => { turbo.boton = Number(sel.value); guardarExtras(); });
+
+                const vel = crear('input', { type: 'number', min: 1, max: 30, value: turbo.velocidad });
+                vel.addEventListener('change', () => {
+                    turbo.velocidad = Math.min(30, Math.max(1, Number(vel.value) || 10));
+                    vel.value = turbo.velocidad;
+                    guardarExtras();
+                });
+
+                panel.append(crear('div', { className: 'xtra-fila' }, [
+                    botonTecla(turbo), ' → ', sel, ' a ', vel, ' /seg', botonBorrar(turbos, turbo),
+                ]));
+            }
+            const nuevoTurbo = crear('button', { className: 'xtra-agregar', textContent: '+ Añadir turbo' });
+            nuevoTurbo.addEventListener('click', () => {
+                const t = { code: '', label: '', boton: extras.botones[0][1], velocidad: 10 };
+                turbos.push(t);
+                extras.capturando = t;
+                guardarExtras();
+                dibujarPanel();
+            });
+            panel.append(nuevoTurbo);
+        }
+
+        function instalarExtras() {
+            const emu = window.EJS_emulator;
+            const cuerpo = emu && emu.controlMenu && emu.controlMenu.querySelector('.ejs_popup_body');
+            if (!cuerpo || extras.panel) return;
+            extras.panel = crear('div', { className: 'xtra-panel' });
+            cuerpo.append(extras.panel);
+            dibujarPanel();
+        }
+
+        function enviar(boton, valor) {
+            window.EJS_emulator.gameManager.simulateInput(0, boton, valor);
+        }
+
+        function presionar(boton) {
+            sostenidos[boton] = (sostenidos[boton] || 0) + 1;
+            if (sostenidos[boton] === 1) enviar(boton, 1);
+        }
+
+        function soltar(boton) {
+            sostenidos[boton] = Math.max(0, (sostenidos[boton] || 0) - 1);
+            if (sostenidos[boton] === 0) enviar(boton, 0);
+        }
+
+        function terminar(code) {
+            const a = activas[code];
+            if (!a) return;
+            a.botones.forEach(soltar);
+            if (a.timer) {
+                clearInterval(a.timer);
+                enviar(a.turbo, 0);
+            }
+            delete activas[code];
+        }
+
+        function teclaExtra(e) {
+            // Asignando una tecla desde el menú
+            if (extras.capturando) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (e.type !== 'keydown') return;
+                const item = extras.capturando;
+                extras.capturando = null;
+                if (e.code !== 'Escape') {
+                    item.code = e.code;
+                    item.label = nombreTecla(e);
+                    guardarExtras();
+                }
+                dibujarPanel();
+                return;
+            }
+
+            const emu = window.EJS_emulator;
+            if (!emu || !emu.started || !emu.gameManager) return;
+
+            if (e.type === 'keyup') {
+                if (activas[e.code]) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    terminar(e.code);
+                }
+                return;
+            }
+
+            // keydown: no actuar con menús abiertos
+            if (emu.isPopupOpen() || (emu.settingsMenu && emu.settingsMenu.style.display !== 'none')) return;
+            if (activas[e.code]) {           // auto-repetición del teclado
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            const combo = extras.datos.combos.find(c => c.code === e.code && c.botones.length);
+            const turbo = extras.datos.turbos.find(t => t.code === e.code);
+            if (!combo && !turbo) return;
+
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const a = { botones: [] };
+            if (combo) {
+                a.botones = combo.botones.slice();
+                a.botones.forEach(presionar);
+            }
+            if (turbo) {
+                let pulsado = true;
+                a.turbo = turbo.boton;
+                enviar(turbo.boton, 1);
+                a.timer = setInterval(() => {
+                    pulsado = !pulsado;
+                    enviar(turbo.boton, pulsado ? 1 : 0);
+                }, 500 / turbo.velocidad);
+            }
+            activas[e.code] = a;
+        }
+
+        document.addEventListener('keydown', teclaExtra, true);
+        document.addEventListener('keyup', teclaExtra, true);
+        window.addEventListener('blur', () => Object.keys(activas).forEach(terminar));
 
         document.getElementById('back-btn').addEventListener('click', () => {
             window.location.reload();
