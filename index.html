@@ -298,6 +298,11 @@
             window.EJS_gameUrl = gameUrl;
             window.EJS_onGameStart = instalarExtras;
             cargarExtras(systemId, displayName(filename));
+            // Respaldo: insertar la sección apenas exista el menú de controles.
+            const espera = setInterval(() => {
+                instalarExtras();
+                if (extras.panel) clearInterval(espera);
+            }, 500);
 
             const script = document.createElement('script');
             script.src = `${DATA_PATH}loader.js`;
@@ -464,6 +469,7 @@
             extras.panel = crear('div', { className: 'xtra-panel' });
             cuerpo.append(extras.panel);
             dibujarPanel();
+            console.log('[extras] Combos y turbo agregados al menú de controles');
         }
 
         function enviar(boton, valor) {
